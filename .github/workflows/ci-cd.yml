@@ -1,0 +1,565 @@
+name: Z-Beauty CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+env:
+  NODE_VERSION: '18.x'
+  MONGODB_VERSION: '6.0'
+  REDIS_VERSION: '7.0'
+
+jobs:
+  # Lint and Code Quality
+  lint:
+    name: Code Quality & Linting
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        
+    - name: Install dependencies (Frontend)
+      run: npm ci
+      
+    - name: Install dependencies (Backend)
+      run: |
+        cd backend
+        npm ci
+        
+    - name: Run ESLint (Frontend)
+      run: npm run lint
+      
+    - name: Run ESLint (Backend)
+      run: |
+        cd backend
+        npm run lint
+        
+    - name: TypeScript Check (Frontend)
+      run: npm run check
+      
+    - name: Code formatting check
+      run: |
+        npm run format:check
+        cd backend
+        npm run format:check
+
+  # Backend Tests
+  backend-tests:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    
+    services:
+      mongodb:
+        image: mongo:${{ env.MONGODB_VERSION }}
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: password
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd mongo
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+          
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: backend/package-lock.json
+        
+    - name: Install backend dependencies
+      run: |
+        cd backend
+        npm ci
+        
+    - name: Create test environment file
+      run: |
+        cd backend
+        cat > .env.test << EOF
+        NODE_ENV=test
+        JWT_SECRET=test-jwt-secret-key-for-testing
+        JWT_REFRESH_SECRET=test-refresh-secret-key
+        MONGODB_URI=mongodb://root:password@localhost:27017/zbeauty_test?authSource=admin
+        REDIS_URL=redis://localhost:6379
+        EMAIL_HOST=smtp.test.com
+        EMAIL_PORT=587
+        EMAIL_USER=test@test.com
+        EMAIL_PASS=testpassword
+        CLIENT_URL=http://localhost:3000
+        EOF
+        
+    - name: Wait for MongoDB
+      run: |
+        until mongo --host localhost:27017 --username root --password password --authenticationDatabase admin --eval "print('MongoDB is ready')"; do
+          echo "Waiting for MongoDB..."
+          sleep 2
+        done
+        
+    - name: Wait for Redis
+      run: |
+        until redis-cli -h localhost -p 6379 ping; do
+          echo "Waiting for Redis..."
+          sleep 2
+        done
+        
+    - name: Run unit tests
+      run: |
+        cd backend
+        npm test
+        
+    - name: Run integration tests
+      run: |
+        cd backend
+        npm run test:integration
+        
+    - name: Generate test coverage
+      run: |
+        cd backend
+        npm run test:coverage
+        
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./backend/coverage/lcov.info
+        flags: backend
+        name: backend-coverage
+        
+    - name: Archive test results
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: backend-test-results
+        path: |
+          backend/coverage/
+          backend/test-results.xml
+
+  # Frontend Tests
+  frontend-tests:
+    name: Frontend Tests
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: npm ci
+      
+    - name: Run unit tests
+      run: npm test
+      
+    - name: Generate test coverage
+      run: npm run test:coverage
+      
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        file: ./coverage/lcov.info
+        flags: frontend
+        name: frontend-coverage
+        
+    - name: Archive test results
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: frontend-test-results
+        path: |
+          coverage/
+          test-results.xml
+
+  # E2E Tests
+  e2e-tests:
+    name: E2E Tests
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-tests]
+    
+    services:
+      mongodb:
+        image: mongo:${{ env.MONGODB_VERSION }}
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: password
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd mongo
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+          
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: |
+        npm ci
+        cd backend && npm ci
+        
+    - name: Create environment files
+      run: |
+        # Backend environment
+        cd backend
+        cat > .env << EOF
+        NODE_ENV=development
+        PORT=3001
+        JWT_SECRET=test-jwt-secret-key-for-e2e
+        JWT_REFRESH_SECRET=test-refresh-secret-key
+        MONGODB_URI=mongodb://root:password@localhost:27017/zbeauty_e2e?authSource=admin
+        REDIS_URL=redis://localhost:6379
+        EMAIL_HOST=smtp.test.com
+        EMAIL_PORT=587
+        EMAIL_USER=test@test.com
+        EMAIL_PASS=testpassword
+        CLIENT_URL=http://localhost:5173
+        EOF
+        
+        # Frontend environment
+        cd ..
+        cat > .env << EOF
+        VITE_API_URL=http://localhost:3001/api
+        VITE_APP_NAME=Z-Beauty
+        VITE_APP_VERSION=1.0.0
+        EOF
+        
+    - name: Build frontend
+      run: npm run build
+      
+    - name: Start backend server
+      run: |
+        cd backend
+        npm start &
+        echo $! > backend.pid
+        
+    - name: Start frontend server
+      run: |
+        npm run preview &
+        echo $! > frontend.pid
+        
+    - name: Wait for servers
+      run: |
+        # Wait for backend
+        until curl -f http://localhost:3001/api/health; do
+          echo "Waiting for backend..."
+          sleep 5
+        done
+        
+        # Wait for frontend
+        until curl -f http://localhost:5173; do
+          echo "Waiting for frontend..."
+          sleep 5
+        done
+        
+    - name: Seed test data
+      run: |
+        cd backend
+        npm run seed:test
+        
+    - name: Run Cypress E2E tests
+      uses: cypress-io/github-action@v6
+      with:
+        browser: chrome
+        headless: true
+        record: true
+        parallel: true
+        group: 'E2E Tests'
+      env:
+        CYPRESS_RECORD_KEY: ${{ secrets.CYPRESS_RECORD_KEY }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        
+    - name: Upload Cypress screenshots
+      uses: actions/upload-artifact@v3
+      if: failure()
+      with:
+        name: cypress-screenshots
+        path: cypress/screenshots
+        
+    - name: Upload Cypress videos
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: cypress-videos
+        path: cypress/videos
+        
+    - name: Stop servers
+      if: always()
+      run: |
+        if [ -f backend.pid ]; then
+          kill $(cat backend.pid) || true
+        fi
+        if [ -f frontend.pid ]; then
+          kill $(cat frontend.pid) || true
+        fi
+
+  # Security Scan
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        
+    - name: Install dependencies
+      run: |
+        npm ci
+        cd backend && npm ci
+        
+    - name: Run npm audit (Frontend)
+      run: npm audit --audit-level=high
+      
+    - name: Run npm audit (Backend)
+      run: |
+        cd backend
+        npm audit --audit-level=high
+        
+    - name: Run Snyk security scan
+      uses: snyk/actions/node@master
+      env:
+        SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      with:
+        args: --severity-threshold=high
+
+  # Performance Tests
+  performance-tests:
+    name: Performance Tests
+    runs-on: ubuntu-latest
+    needs: [backend-tests]
+    
+    services:
+      mongodb:
+        image: mongo:${{ env.MONGODB_VERSION }}
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: password
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd mongo
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+          
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: backend/package-lock.json
+        
+    - name: Install dependencies
+      run: |
+        cd backend
+        npm ci
+        npm install -g artillery
+        
+    - name: Create performance test environment
+      run: |
+        cd backend
+        cat > .env << EOF
+        NODE_ENV=production
+        PORT=3001
+        JWT_SECRET=perf-test-jwt-secret
+        JWT_REFRESH_SECRET=perf-test-refresh-secret
+        MONGODB_URI=mongodb://root:password@localhost:27017/zbeauty_perf?authSource=admin
+        REDIS_URL=redis://localhost:6379
+        EMAIL_HOST=smtp.test.com
+        EMAIL_PORT=587
+        EMAIL_USER=test@test.com
+        EMAIL_PASS=testpassword
+        CLIENT_URL=http://localhost:3000
+        EOF
+        
+    - name: Start backend server
+      run: |
+        cd backend
+        npm start &
+        echo $! > backend.pid
+        
+    - name: Wait for backend
+      run: |
+        until curl -f http://localhost:3001/api/health; do
+          echo "Waiting for backend..."
+          sleep 5
+        done
+        
+    - name: Seed performance test data
+      run: |
+        cd backend
+        npm run seed:performance
+        
+    - name: Run load tests
+      run: |
+        cd backend
+        artillery run tests/performance/load-test.yml
+        
+    - name: Run stress tests
+      run: |
+        cd backend
+        artillery run tests/performance/stress-test.yml
+        
+    - name: Upload performance results
+      uses: actions/upload-artifact@v3
+      if: always()
+      with:
+        name: performance-results
+        path: |
+          backend/performance-results/
+          
+    - name: Stop backend server
+      if: always()
+      run: |
+        if [ -f backend.pid ]; then
+          kill $(cat backend.pid) || true
+        fi
+
+  # Build and Deploy (only on main branch)
+  build-and-deploy:
+    name: Build and Deploy
+    runs-on: ubuntu-latest
+    needs: [lint, backend-tests, frontend-tests, e2e-tests, security-scan]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        
+    - name: Install dependencies
+      run: |
+        npm ci
+        cd backend && npm ci
+        
+    - name: Build frontend
+      run: |
+        npm run build
+        
+    - name: Build backend
+      run: |
+        cd backend
+        npm run build
+        
+    - name: Create deployment package
+      run: |
+        mkdir -p deploy
+        cp -r dist deploy/frontend
+        cp -r backend deploy/backend
+        cp package.json deploy/
+        cp backend/package.json deploy/backend/
+        
+    - name: Deploy to staging
+      if: github.ref == 'refs/heads/develop'
+      run: |
+        echo "Deploying to staging environment..."
+        # Add staging deployment commands here
+        
+    - name: Deploy to production
+      if: github.ref == 'refs/heads/main'
+      run: |
+        echo "Deploying to production environment..."
+        # Add production deployment commands here
+        
+    - name: Notify deployment
+      uses: 8398a7/action-slack@v3
+      if: always()
+      with:
+        status: ${{ job.status }}
+        channel: '#deployments'
+        webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        
+  # Cleanup
+  cleanup:
+    name: Cleanup
+    runs-on: ubuntu-latest
+    needs: [build-and-deploy]
+    if: always()
+    
+    steps:
+    - name: Clean up artifacts
+      run: |
+        echo "Cleaning up temporary artifacts..."
+        # Add cleanup commands here
+        
+    - name: Generate test report
+      run: |
+        echo "Generating comprehensive test report..."
+        # Add test report generation here
+        
+    - name: Notify completion
+      uses: 8398a7/action-slack@v3
+      with:
+        status: ${{ job.status }}
+        channel: '#ci-cd'
+        webhook_url: ${{ secrets.SLACK_WEBHOOK }}
+        text: 'CI/CD Pipeline completed for Z-Beauty project'

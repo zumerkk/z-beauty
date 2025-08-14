@@ -1,0 +1,17 @@
+# TODO:
+
+- [x] 1: Proje yapısını ve genel mimarisini analiz et (priority: High)
+- [x] 2: Backend bağımlılıklarını ve konfigürasyonunu kontrol et (priority: High)
+- [x] 3: Frontend bağımlılıklarını ve konfigürasyonunu kontrol et (priority: High)
+- [x] 4: Mobil uygulama bağımlılıklarını ve konfigürasyonunu kontrol et (priority: High)
+- [x] 7: Backend sunucusunu başlat (priority: High)
+- [x] 8: Frontend geliştirme sunucusunu başlat (priority: High)
+- [x] 9: Mobil uygulamayı başlat (priority: High)
+- [x] 10: Tüm servislerin çalışma durumunu test et ve rapor hazırla (priority: High)
+- [x] 11: Git repository'sini başlat (git init) (priority: High)
+- [x] 5: Backend testlerini çalıştır (priority: Medium)
+- [x] 6: Frontend testlerini çalıştır (priority: Medium)
+- [ ] 12: Tüm dosyaları Git'e ekle (git add .) (**IN PROGRESS**) (priority: High)
+- [ ] 13: İlk commit'i oluştur (git commit) (priority: High)
+- [ ] 14: GitHub remote repository'sini ekle (priority: High)
+- [ ] 15: Projeyi GitHub'a push et (priority: High)

@@ -1,0 +1,277 @@
+config:
+  target: 'http://localhost:3001'
+  phases:
+    # Baseline phase
+    - duration: 60
+      arrivalRate: 10
+      name: "Baseline"
+    # Gradual increase
+    - duration: 180
+      arrivalRate: 10
+      rampTo: 100
+      name: "Gradual increase"
+    # High load
+    - duration: 300
+      arrivalRate: 100
+      rampTo: 200
+      name: "High load"
+    # Stress phase
+    - duration: 180
+      arrivalRate: 200
+      rampTo: 500
+      name: "Stress phase"
+    # Breaking point
+    - duration: 120
+      arrivalRate: 500
+      rampTo: 1000
+      name: "Breaking point"
+    # Recovery test
+    - duration: 120
+      arrivalRate: 1000
+      rampTo: 50
+      name: "Recovery"
+    # Stability check
+    - duration: 60
+      arrivalRate: 50
+      name: "Stability check"
+  
+  defaults:
+    headers:
+      Content-Type: 'application/json'
+      User-Agent: 'Artillery Stress Test'
+  
+  variables:
+    testEmail: 'stresstest-{{ $randomString() }}@test.com'
+    testPassword: 'StressTest123!'
+    testPhone: '555{{ $randomInt(1000000, 9999999) }}'
+  
+  processor: './stress-test-processor.js'
+  
+  plugins:
+    metrics-by-endpoint:
+      useOnlyRequestNames: true
+    expect:
+      outputFormat: 'json'
+      
+  environments:
+    production:
+      target: 'https://api.zbeauty.com'
+    staging:
+      target: 'https://staging-api.zbeauty.com'
+
+scenarios:
+  # Heavy authentication load
+  - name: "Authentication Stress"
+    weight: 40
+    flow:
+      - function: "generateStressUserData"
+      
+      - post:
+          url: "/api/auth/register"
+          json:
+            firstName: "{{ firstName }}"
+            lastName: "{{ lastName }}"
+            email: "{{ stressEmail }}"
+            password: "{{ testPassword }}"
+            phone: "{{ testPhone }}"
+          capture:
+            - json: "$.data.token"
+              as: "authToken"
+          expect:
+            - statusCode: [201, 400]  # Allow both success and duplicate email errors
+      
+      - post:
+          url: "/api/auth/login"
+          json:
+            email: "admin@test.com"  # Use existing admin account for stress
+            password: "admin123"
+          capture:
+            - json: "$.data.token"
+              as: "loginToken"
+          expect:
+            - statusCode: [200, 401, 429]  # Allow rate limiting
+      
+      - loop:
+          - get:
+              url: "/api/auth/me"
+              headers:
+                Authorization: "Bearer {{ loginToken }}"
+              expect:
+                - statusCode: [200, 401, 429]
+        count: 3
+      
+      - function: "simulateQuickActions"
+
+  # Database intensive operations
+  - name: "Database Stress"
+    weight: 30
+    flow:
+      # Login as admin for database operations
+      - post:
+          url: "/api/auth/login"
+          json:
+            email: "admin@test.com"
+            password: "admin123"
+          capture:
+            - json: "$.data.token"
+              as: "adminToken"
+          expect:
+            - statusCode: [200, 429]
+      
+      # Rapid service queries
+      - loop:
+          - get:
+              url: "/api/services"
+              expect:
+                - statusCode: [200, 429, 503]
+          - get:
+              url: "/api/services?page={{ $randomInt(1, 10) }}&limit=20"
+              expect:
+                - statusCode: [200, 429, 503]
+          - get:
+              url: "/api/services?category=Saç Bakımı&sort=price"
+              expect:
+                - statusCode: [200, 429, 503]
+        count: 5
+      
+      # Rapid staff queries
+      - loop:
+          - get:
+              url: "/api/staff"
+              expect:
+                - statusCode: [200, 429, 503]
+          - get:
+              url: "/api/staff?specialty=Saç Bakımı"
+              expect:
+                - statusCode: [200, 429, 503]
+          - get:
+              url: "/api/staff/available?date={{ tomorrow }}&time=10:00&duration=60"
+              expect:
+                - statusCode: [200, 400, 429, 503]
+        count: 3
+      
+      # Dashboard stress
+      - loop:
+          - get:
+              url: "/api/dashboard/stats"
+              headers:
+                Authorization: "Bearer {{ adminToken }}"
+              expect:
+                - statusCode: [200, 401, 429, 503]
+          - get:
+              url: "/api/dashboard/recent-appointments"
+              headers:
+                Authorization: "Bearer {{ adminToken }}"
+              expect:
+                - statusCode: [200, 401, 429, 503]
+        count: 2
+
+  # Concurrent appointment creation stress
+  - name: "Appointment Creation Stress"
+    weight: 20
+    flow:
+      # Register multiple users rapidly
+      - function: "generateStressUserData"
+      
+      - post:
+          url: "/api/auth/register"
+          json:
+            firstName: "{{ firstName }}"
+            lastName: "{{ lastName }}"
+            email: "{{ stressEmail }}"
+            password: "{{ testPassword }}"
+            phone: "{{ testPhone }}"
+          capture:
+            - json: "$.data.token"
+              as: "userToken"
+          expect:
+            - statusCode: [201, 400, 429]
+      
+      # Rapid appointment attempts
+      - loop:
+          - post:
+              url: "/api/appointments"
+              headers:
+                Authorization: "Bearer {{ userToken }}"
+              json:
+                service: "507f1f77bcf86cd799439011"  # Use fixed service ID
+                staff: "507f1f77bcf86cd799439012"    # Use fixed staff ID
+                date: "{{ tomorrow }}"
+                startTime: "{{ $randomInt(9, 16) }}:00"
+                endTime: "{{ $randomInt(10, 17) }}:00"
+                duration: 60
+                price: 150
+                notes: "Stress test appointment {{ $randomString() }}"
+              expect:
+                - statusCode: [201, 400, 401, 409, 429, 503]  # Allow conflicts and rate limiting
+        count: 2
+      
+      # Rapid appointment queries
+      - loop:
+          - get:
+              url: "/api/appointments"
+              headers:
+                Authorization: "Bearer {{ userToken }}"
+              expect:
+                - statusCode: [200, 401, 429, 503]
+        count: 3
+
+  # Memory and CPU intensive operations
+  - name: "Resource Intensive Operations"
+    weight: 10
+    flow:
+      # Login as admin
+      - post:
+          url: "/api/auth/login"
+          json:
+            email: "admin@test.com"
+            password: "admin123"
+          capture:
+            - json: "$.data.token"
+              as: "adminToken"
+          expect:
+            - statusCode: [200, 429]
+      
+      # Large data queries
+      - get:
+          url: "/api/dashboard/revenue-chart?period=year&detailed=true"
+          headers:
+            Authorization: "Bearer {{ adminToken }}"
+          expect:
+            - statusCode: [200, 401, 429, 503, 504]  # Allow timeouts
+      
+      # Complex analytics queries
+      - get:
+          url: "/api/dashboard/analytics?startDate=2023-01-01&endDate=2024-12-31&groupBy=month"
+          headers:
+            Authorization: "Bearer {{ adminToken }}"
+          expect:
+            - statusCode: [200, 401, 429, 503, 504]
+      
+      # Performance monitoring endpoints
+      - get:
+          url: "/api/performance/metrics"
+          headers:
+            Authorization: "Bearer {{ adminToken }}"
+          expect:
+            - statusCode: [200, 401, 404, 429, 503]
+      
+      # Large file operations (if available)
+      - get:
+          url: "/api/reports/export?format=csv&period=year"
+          headers:
+            Authorization: "Bearer {{ adminToken }}"
+          expect:
+            - statusCode: [200, 401, 404, 429, 503, 504]
+
+# Stress test specific thresholds (more lenient than load test)
+expect:
+  thresholds:
+    - http.response_time.p95: 5000   # 95% under 5 seconds (stress conditions)
+    - http.response_time.p99: 10000  # 99% under 10 seconds
+    - http.request_rate: 100         # Should handle at least 100 RPS under stress
+    - http.codes.200: 70             # 70% success rate under stress
+    - http.codes.4xx: 20             # Up to 20% client errors acceptable
+    - http.codes.5xx: 10             # Up to 10% server errors acceptable
+    - http.codes.429: 15             # Rate limiting expected
+    - http.codes.503: 5              # Some service unavailable acceptable
